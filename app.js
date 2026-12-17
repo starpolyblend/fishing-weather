@@ -1,14 +1,14 @@
-import {createRecovery} from './recovery.js?v=0.7.17';
-import {createWaterPrefetch} from './water-prefetch.js?v=0.7.17';
-import {recordDiagnostic,diagnosticParams} from './diagnostics.js?v=0.7.17';
-import {isNight} from './daylight.js?v=0.7.17';
-import {createObservationView} from './observation.js?v=0.7.17';
-import {createTideView} from './tides.js?v=0.7.17';
-import {windArrow,windSpeed} from './wind.js?v=0.7.17';
-import {waterChart,bindWaterCharts} from './water-chart.js?v=0.7.17';
-import {dayOffset,grid,kstDate} from './core.js?v=0.7.17';
-import {dailyTable,dateText,weatherIcon,rainDisplay,rainMarkup,unit,esc} from './daily.js?v=0.7.17';
-import {weatherLabel} from './core.js?v=0.7.17';
+import {createRecovery} from './recovery.js?v=0.7.21';
+import {createWaterPrefetch} from './water-prefetch.js?v=0.7.21';
+import {recordDiagnostic,diagnosticParams} from './diagnostics.js?v=0.7.21';
+import {isNight} from './daylight.js?v=0.7.21';
+import {createObservationView} from './observation.js?v=0.7.21';
+import {createTideView} from './tides.js?v=0.7.21';
+import {windArrow,windSpeed} from './wind.js?v=0.7.21';
+import {waterChart,bindWaterCharts} from './water-chart.js?v=0.7.21';
+import {dayOffset,grid,kstDate} from './core.js?v=0.7.21';
+import {dailyTable,dateText,weatherIcon,rainDisplay,rainMarkup,unit,esc} from './daily.js?v=0.7.21';
+import {weatherLabel} from './core.js?v=0.7.21';
 const cfg=window.APP_CONFIG,$=s=>document.querySelector(s),demo=new URLSearchParams(location.search).get('demo')==='1';
 const places=(cfg.locations||[]).slice(0,4),memory=new Map(),midMemory=new Map();
 let place=places.find(p=>p.id==='yeolhwa')||places[0],serial=0,selectedDate=kstDate().replaceAll('-',''),activeData=null,hourScroll=0;
@@ -20,7 +20,12 @@ function cached(map,kind,key,maxAge,valid){
   localStorage.removeItem(diskKey(kind,key));
  }catch{}return null;
 }
-function remember(map,kind,key,data){const entry={at:Date.now(),data};map.set(key,entry);try{localStorage.setItem(diskKey(kind,key),JSON.stringify(entry))}catch{}return entry}
+function remember(map,kind,key,data){
+ if(kind==='water'){
+  const prev=waterCache(key);
+  if(prev&&Date.parse(prev.data.observedAt)>Date.parse(data.observedAt))return prev;
+ }
+ const entry={at:Date.now(),data};map.set(key,entry);try{localStorage.setItem(diskKey(kind,key),JSON.stringify(entry))}catch{}return entry}
 const dateLabel=d=>new Intl.DateTimeFormat('ko-KR',{month:'long',day:'numeric',weekday:'long',timeZone:'Asia/Seoul'}).format(new Date(d+'T12:00:00+09:00'));
 function empty(title,message){return `<div class="empty"><h3>${esc(title)}</h3><p>${esc(message)}</p></div>`}
 $('#title').textContent=cfg.title;document.title=cfg.title;$('#today').textContent=dateLabel(kstDate());$('#demo').hidden=!demo;
@@ -69,12 +74,12 @@ async function jsonRequest(path,params){
     const d=data.waterDiagnostic, safe={};
     for(const k of ['redirected','accessHint','maintenanceHint','stationMatch','tableFound','captionFound','levelHeader','datumHeader'])if(typeof d[k]==='boolean')safe[k]=d[k];
     if(Number.isSafeInteger(d.bytes)&&d.bytes>=0)safe.bytes=d.bytes;
-    for(const k of ['reason','mime','body'])if(typeof d[k]==='string'&&/^[A-Z_]{1,32}$|^(?:text|application)\/(?:html|xml|json|plain)$|^other$/.test(d[k]))safe[k]=d[k];
+    for(const k of ['reason','mime','body','apiResult'])if(typeof d[k]==='string'&&/^[A-Z_]{1,32}$|^(?:text|application)\/(?:html|xml|json|plain)$|^other$/.test(d[k]))safe[k]=d[k];
     error.waterDiagnostic=safe;
    }
    throw error}
   if(path==='/api/water'&&!data.stations?.some(s=>Number.isFinite(s.level))){const e=Error('수위 누락');e.code='WATER_NO_VALUE';throw e}
-  failedRequests.delete(key);recordDiagnostic({path,params:diagnosticParams(params),status,cache,worker,serverTiming,cacheWarning,ms:Math.round(performance.now()-start),result:'OK',issuedAt:data.issuedAt,fetchedAt:data.fetchedAt});if(typeof requestStatus==='function')requestStatus(path,params,data);return data;
+  failedRequests.delete(key);recordDiagnostic({path,params:diagnosticParams(params),status,cache,worker,serverTiming,cacheWarning,ms:Math.round(performance.now()-start),result:'OK',provider:data.provider,apiResult:data.apiResult,issuedAt:data.issuedAt,fetchedAt:data.fetchedAt});if(typeof requestStatus==='function')requestStatus(path,params,data);return data;
  }catch(e){const error=Error('자료 갱신이 지연됩니다. 잠시 후 다시 확인해 주세요.');error.code=['TimeoutError','AbortError'].includes(e.name)?'TIMEOUT':typeof e.code==='string'&&/^[A-Z_]{1,40}$/.test(e.code)?e.code:e instanceof TypeError?'NETWORK_OR_CORS':'INVALID_RESPONSE';
   failedRequests.set(key,{until:Date.now()+(Number.isFinite(e.retryAfterMs)?e.retryAfterMs:5000),error});if(failedRequests.size>100)failedRequests.delete(failedRequests.keys().next().value);
   recordDiagnostic({path,params:diagnosticParams(params),status,cache,worker,serverTiming,cacheWarning,ms:Math.round(performance.now()-start),upstreamStatus:e.upstreamStatus,waterDiagnostic:e.waterDiagnostic,stage:e.stage,eType:e.eType,result:error.code});if(typeof requestStatus==='function')requestStatus(path,params,null,e.retryAfterMs);throw error;
@@ -129,11 +134,14 @@ async function load(force=false){
 }
 const waterMemory=new Map(),chartMemory=new Map();let waterData=null,waterSerial=0,waterSelection='4007630';
 try{const saved=localStorage.getItem('fishing-water-station');if(['4007630','4007625'].includes(saved))waterSelection=saved}catch{}
+function waterCache(id){
+ return cached(waterMemory,'water',id,86400000,d=>d?.id===id&&Number.isFinite(d.level)&&Array.isArray(d.history)&&Number.isFinite(Date.parse(d.observedAt)));
+}
 const prefetchWater=createWaterPrefetch({
  request:jsonRequest,
  read:(kind,id,age)=>{
-  const c=cached(kind==='water'?waterMemory:chartMemory,kind,id,kind==='water'?3600000:86400000,
-   d=>kind==='water'?d?.id===id&&Number.isFinite(d.level)&&Array.isArray(d.history):d?.station===id&&!!d.officialChart);
+  if(kind==='chart')return true; // History is included in /api/water.
+  const c=waterCache(id);
   return c&&Date.now()-c.at<age?c:null;
  },
  save:(kind,id,data)=>remember(kind==='water'?waterMemory:chartMemory,kind,id,data),
@@ -142,44 +150,40 @@ const prefetchWater=createWaterPrefetch({
 function scheduleWaterPrefetch(){prefetchWater.start()}
 const waterTime=t=>t?new Intl.DateTimeFormat('ko-KR',{month:'numeric',day:'numeric',hour:'numeric',minute:'2-digit',timeZone:'Asia/Seoul'}).format(new Date(t)):'관측 시각 없음';
 function renderWaterButtons(){
+ const direct=$('#water-direct');
+ const dam=waterSelection==='4007625';
+ direct.href='https://www.yeongsanriver.go.kr/sumun/waterDetail.do?wlobscd='+(dam?'4007625':'4007630');
+ direct.setAttribute('aria-label',(dam?'보성강댐':'가장교')+' 수위정보 보러가기 (새 탭)');
  $('#water-places').innerHTML=[['4007625','보성강댐'],['4007630','가장교']].map(([id,name])=>`<button data-water="${id}" aria-pressed="${id===waterSelection}">${name}</button>`).join('');
 }
 renderWaterButtons();
 $('#water-places').onclick=e=>{const b=e.target.closest('[data-water]');if(!b)return;waterSelection=b.dataset.water;try{localStorage.setItem('fishing-water-station',waterSelection)}catch{}renderWaterButtons();retryQueue.sync();loadWater()};
 function renderWater(){
  const s=waterData?.stations.find(s=>s.id===waterSelection);if(!s){$('#water-content').innerHTML=empty('수위 자료가 없습니다.','잠시 후 새로고침해 주세요.');return}
- const old=s.observedAt&&Date.now()-Date.parse(s.observedAt)>3600000;
- $('#water-content').innerHTML=`<section class="water-station"><h3 class="water-station-title"><span>${esc(s.id==='4007630'?'가장교':s.name)}</span><small>${esc(s.datum)}</small></h3><p class="water-level">${typeof s.level==='number'?esc(s.level.toFixed(2)):'확인 불가'}<small>${s.level==null?'':esc(s.unit)}</small></p><p class="water-observed ${old?'notice':'muted'}">${waterTime(s.observedAt)} 관측${old?' · 자료 지연':''}</p>${s.error?'<p class="notice">수위 갱신 지연</p>':''}${waterChart(s)}<a class="water-source-button" href="${esc(s.sourceUrl)}" target="_blank" rel="noopener">홍수통제소 원본 그래프 ↗</a></section><p class="meta">가장교는 수위표수위, 보성강댐은 해발수위입니다.<br>수심이 아니며 축은 홍수통제소 기준 명칭이며 관측소별 범위가 다릅니다.<br>공개 관측자료는 미검정 자료로 수정될 수 있습니다.</p>`;
+ const old=s.observedAt&&Date.now()-Date.parse(s.observedAt)>1800000;
+ $('#water-content').innerHTML=`<section class="water-station"><h3 class="water-station-title"><span>${esc(s.id==='4007630'?'가장교':s.name)}</span><small>${esc(s.datum)}</small></h3><p class="water-level">${typeof s.level==='number'?esc(s.level.toFixed(2)):'확인 불가'}<small>${s.level==null?'':esc(s.unit)}</small></p><p class="water-observed ${old?'notice':'muted'}">${waterTime(s.observedAt)} 관측${s.provider==='hrfco'?' · 한강 API':s.provider==='yeongsan'?' · 영산강 홈페이지':''}${old?' · 자료 지연':''}</p>${s.error?'<p class="notice">수위 갱신 지연</p>':''}${waterChart(s)}</section><p class="meta">가장교는 수위표수위, 보성강댐은 해발수위입니다.<br>수심이 아니며 축은 홍수통제소 기준 명칭이며 관측소별 범위가 다릅니다.<br>공개 관측자료는 미검정 자료로 수정될 수 있습니다.</p>`;
  bindWaterCharts([s]);
 }
 async function loadWater(force=false){
  const id=waterSelection,ticket=++waterSerial;
- const cache=cached(waterMemory,'water',id,3600000,d=>d?.id===id&&Array.isArray(d.history));
- const chartCache=cached(chartMemory,'chart',id,86400000,d=>d?.station===id&&!!d.officialChart);
- let level=null,levelNotice='',chart=chartCache?.data.officialChart||null,chartLoading=!chartCache,chartFailed=false;
+ const cache=waterCache(id);
+ let level=null,levelNotice='';
  const paint=()=>{
   if(ticket!==waterSerial||!level)return;
-  waterData={stations:[{...level,officialChart:chart,chartLoading,chartFailed}]};renderWater();
+  waterData={stations:[{...level,officialChart:{thresholds:[],section:[]}}]};renderWater();
   if(levelNotice)$('#water-content').insertAdjacentHTML('afterbegin',`<p class="notice">${esc(levelNotice)}</p>`);
  };
  if(cache){level=cache.data;levelNotice='수위 업데이트 확인 중…';paint()}else $('#water-content').innerHTML=empty('수위를 가져오는 중입니다.','선택한 관측소부터 확인합니다.');
  $('#water-refresh').disabled=true;
  if(demo){$('#water-content').innerHTML=empty('수위 예시는 제공하지 않습니다.','실제 정보 화면에서 확인해 주세요.');$('#water-refresh').disabled=false;return}
- // This task never holds up the level/history response.
- const chartTask=async()=>{
-  if(!force&&chartCache&&Date.now()-chartCache.at<1800000){chartLoading=false;paint();return}
-  chartLoading=true;
-  try{const d=await jsonRequest('/api/water-chart',{station:id});if(d.station!==id||!d.officialChart)throw Error('chart');remember(chartMemory,'chart',id,d);chart=d.officialChart}
-  catch{chartFailed=true}finally{chartLoading=false;paint()}
- };
- void chartTask();
  try{
   const s=!force&&cache&&Date.now()-cache.at<300000?cache.data:(await jsonRequest('/api/water',{station:id})).stations?.find(s=>s.id===id);
   if(!s||!Array.isArray(s.history))throw Error('수위 자료 형식을 확인해 주세요. Worker를 최신 버전으로 배포했는지 확인해 주세요.');
-  if(s.level===null&&cache){level=cache.data;levelNotice='최신 수위 확인 실패 · 이전 관측자료입니다.'}
-  else{level=s;levelNotice='';if(s.level!==null&&s!==cache?.data)remember(waterMemory,'water',id,s)}
+  if(!Number.isFinite(s.level)||!Number.isFinite(Date.parse(s.observedAt)))throw Error('관측값 없음');
+  level=s===cache?.data?s:remember(waterMemory,'water',id,s).data;
+  levelNotice=level!==s?'수신 자료가 더 오래되어 이전 관측값을 유지합니다.':'';
   paint();
- }catch(e){if(cache){level=cache.data;levelNotice='수위 갱신 실패 · 이전 관측자료입니다. 관측 시각을 확인해 주세요.';paint()}else if(ticket===waterSerial)$('#water-content').innerHTML=empty('수위를 확인할 수 없습니다.',e.message||'잠시 후 다시 시도해 주세요.')}
+ }catch(e){if(cache){level=cache.data;levelNotice='수위 갱신 실패 · 이전 관측자료입니다. 관측 시각을 확인해 주세요.';paint()}else if(ticket===waterSerial)$('#water-content').innerHTML=empty('수문정보를 불러오지 못했습니다.','아래 버튼을 눌러 홍수통제소에서 직접 확인해 주세요.')}
  finally{if(ticket===waterSerial)$('#water-refresh').disabled=false}
 }
 $('#water-refresh').onclick=()=>loadWater(true);
@@ -187,3 +191,7 @@ const tideView=createTideView({request:jsonRequest,apiBase:cfg.apiBase,demo});
 $('#tide-refresh').onclick=()=>tideView.load(true);
 document.addEventListener('visibilitychange',()=>{retryQueue.sync();if(!document.hidden){$('#today').textContent=dateLabel(kstDate());if(activeTab==='weather')load();else if(activeTab==='water')loadWater();else tideView.load()}});
 load();
+
+setInterval(()=>{
+ if(!document.hidden&&activeTab==='water'&&!demo&&!$('#water-refresh').disabled) loadWater(true);
+},600000);
