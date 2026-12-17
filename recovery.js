@@ -1,4 +1,4 @@
-import {createRetryQueue} from './retry.js?v=0.7.15';
+import {createRetryQueue} from './retry.js?v=0.7.17';
 export function createRecovery({request,current,apply,diagnostic,visible,queueOptions={}}){
  const queue=createRetryQueue({visible,...queueOptions});
  function active(path,p,target){
